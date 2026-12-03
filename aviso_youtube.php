@@ -716,8 +716,16 @@ class AvisoYoutubeBot {
         echo "\n\033[92m[✓] Aviso YouTube worker stopped.\033[0m\n";
     }
 
+    private function waitForNewTasks(string $reason): bool {
+        $waitSec = max(1, (int)round($this->waitMinutes * 60));
+        $waitLabel = ($this->waitMinutes == 1.0) ? '1 minute' : "{$this->waitMinutes} minutes";
+        echo "   \033[33m[i] {$reason} Waiting {$waitLabel}...\033[0m\n";
+        return $this->countdown($waitSec, 'Waiting for new tasks', true);
+    }
+
     public function processAccountTasks(array &$acc): void {
         $consecutiveFails = 0;
+        $consecutiveSkips = 0;
 
         while (!self::$stopLoop) {
             // Step A: Load tasks page & verify login
@@ -748,10 +756,8 @@ class AvisoYoutubeBot {
             echo "   \033[92m[Aviso Info]\033[0m Balance: \033[93m{$balance}\033[0m | Available Tasks: \033[92m{$totalFound}\033[0m\n";
 
             if ($totalFound === 0) {
-                $waitSec = max(1, (int)round($this->waitMinutes * 60));
-                $waitLabel = ($this->waitMinutes == 1.0) ? '1 minute' : "{$this->waitMinutes} minutes";
-                echo "   \033[33m[i] Logged in as {$acc['username']}, but 0 YouTube tasks are left on Aviso right now. Waiting {$waitLabel}...\033[0m\n";
-                if (!$this->countdown($waitSec, 'Waiting for new tasks', true)) {
+                $consecutiveSkips = 0;
+                if (!$this->waitForNewTasks("Logged in as {$acc['username']}, but 0 YouTube tasks are left on Aviso right now.")) {
                     break;
                 }
                 continue;
@@ -829,7 +835,22 @@ class AvisoYoutubeBot {
                 }
 
                 if (empty($reportId) || empty($hash)) {
-                    echo "      \033[33m[!] Task token expired or already completed. Skipping...\033[0m\n";
+                    $consecutiveSkips++;
+                    $isCaptchaGate = (stripos($createBody, 'h-captcha') !== false || stripos($createBody, 'не робот') !== false);
+                    $skipReason = $isCaptchaGate
+                        ? 'Robot verification (hCaptcha) required on Aviso'
+                        : 'Task token expired or already completed';
+                    echo "      \033[33m[!] {$skipReason} ({$consecutiveSkips}/5). Skipping...\033[0m\n";
+
+                    if ($consecutiveSkips >= 5) {
+                        $consecutiveSkips = 0;
+                        if (!$this->waitForNewTasks('Skipped 5 tasks in a row (' . ($isCaptchaGate ? 'solve hCaptcha in browser or wait' : 'no valid tasks available') . ').')) {
+                            return;
+                        }
+                        break;
+                    }
+
+                    sleep(2);
                     continue;
                 }
 
@@ -866,6 +887,7 @@ class AvisoYoutubeBot {
                     }
                     echo "      \033[92m[✓] SUCCESS!\033[0m Credited: \033[92m+{$credited}\033[0m\n";
                     $consecutiveFails = 0;
+                    $consecutiveSkips = 0;
                 } else {
                     $errText = 'Confirmation rejected';
                     if (!empty($confirmJson['html'])) {
